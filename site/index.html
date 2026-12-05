@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://witness-01.tier.org https://witness-02.tier.org https://witness-03.tier.org https://api.github.com https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Live state of the Tier network: backbone nodes, validators and their reachability as seen by the network's witnesses.">
+  <title>Tier network explorer</title>
+  <link rel="icon" href="assets/tier-logo.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <a class="brand" href="#/"><img src="assets/tier-logo.png" alt="" width="22" height="22">Tier explorer</a>
+      <span class="network" id="network"></span>
+      <nav class="links">
+        <a id="guide-link" href="#">Run a validator</a>
+        <a id="source-link" href="#">Source</a>
+      </nav>
+    </header>
+    <main id="app">
+      <noscript><p>This page needs JavaScript: it reads the network state from the witnesses in your browser.</p></noscript>
+      <p class="muted">Loading...</p>
+    </main>
+    <footer class="site-footer">
+      <p>
+        Reachability comes from the network's witness nodes, which dial every
+        backbone node at each of its addresses about once a minute. Uptime counts
+        those probe rounds since each witness last started. Registry data comes
+        from the public validator registry; registrations are signature-checked
+        when they are added, not in this page.
+      </p>
+    </footer>
+  </div>
+</body>
+</html>
