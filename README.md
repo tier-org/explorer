@@ -56,6 +56,11 @@ the poll intervals. When you change the witness list, also change `connect-src`
 in the Content-Security-Policy in `site/index.html`, or the browser will refuse
 the requests.
 
+The link-preview tags (Open Graph, Twitter card) and the canonical link in
+`site/index.html` use the absolute address `https://explorer.tier.org/`, since
+crawlers need absolute URLs; change them there if the page moves. The preview
+image is `site/assets/og-image.png` (1200x630).
+
 ## Run locally
 
 ```bash
