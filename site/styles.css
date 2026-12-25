@@ -472,3 +472,8 @@ th {
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   margin: 0 0 14px;
 }
+
+.sections a.active {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

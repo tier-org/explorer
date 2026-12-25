@@ -1078,7 +1078,7 @@
     let head;
     if (owner) {
       head = [
-        h("p", {}, h("a", { href: "#/coins", text: "\u2190 All coins" })),
+        h("p", {}, h("a", { href: "#/coins", text: "\u2190 All UTXO" })),
         h("h1", { class: "mono id-full" }, owner, copyButton(owner)),
         addressInput(""),
       ];
@@ -1086,7 +1086,7 @@
       const tab = (k, label) => h("a", { href: k === "spent" ? "#/coins/spent" : "#/coins",
         class: "tab" + (k === kind ? " tab-active" : ""), text: label });
       head = [
-        h("h1", { text: "Coins" }),
+        h("h1", { text: "UTXO" }),
         addressInput(""),
         h("nav", { class: "tabs" }, tab("unspent", "Unspent"), tab("spent", "Spent")),
       ];
@@ -1172,7 +1172,7 @@
   function renderBadAddress(text) {
     const app = document.getElementById("app");
     app.replaceChildren(
-      h("p", {}, h("a", { href: "#/coins", text: "\u2190 All coins" })),
+      h("p", {}, h("a", { href: "#/coins", text: "\u2190 All UTXO" })),
       h("h1", { class: "mono id-full", text }),
       h("p", { class: "form-error", text: "Not a tier address." }),
       addressInput(""));
@@ -1207,7 +1207,18 @@
       state.view = want.make();
       window.scrollTo(0, 0);
     }
+    markSection(want.kind === "list" || want.kind === "node" ? "nodes" : "coins");
     update();
+  }
+
+  // Underline the header link of the current section.
+  function markSection(section) {
+    for (const a of document.querySelectorAll(".sections a[data-section]")) {
+      const active = a.dataset.section === section;
+      a.classList.toggle("active", active);
+      if (active) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    }
   }
 
   function update() {
