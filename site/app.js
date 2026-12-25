@@ -1,11 +1,12 @@
 // Tier network explorer: polls the witnesses' status documents, merges them
-// with the validator registry and renders the result.
+// with the validator registry and renders the result; reads the witnesses'
+// coin lists (/coins/spent, /coins/unspent) on demand for the coin pages.
 //
 // Everything that comes from the network or the registry is untrusted: it is
 // only ever put into the page as text (textContent), never as HTML, and node
 // ids are checked against a strict pattern before they are used in links.
 //
-// Witness document schema (version 1): see apps/node/src/witness_json.hpp in
+// Witness document schemas (version 1): see apps/node/src/witness_json.hpp in
 // tier-org/tier-core.
 "use strict";
 
@@ -721,15 +722,490 @@
     return h("tr", {}, h("th", { text: label }), h("td", {}, value));
   }
 
-  function route() {
-    const m = /^#\/node\/([0-9a-f]{64})$/.exec(location.hash);
-    if (m) {
-      if (!(state.view && state.view.kind === "node" && state.view.id === m[1])) {
-        state.view = renderNode(m[1]);
-        window.scrollTo(0, 0);
+  // ------------------------------------------------------------------- coins
+  //
+  // GET <witness>/coins/spent and /coins/unspent, read on demand (not polled).
+  // Each witness answers from its own stores, in coin id order, a page at a
+  // time (after=<last coin>, while "more"). The pages of all witnesses are
+  // merged by coin; the merged list is shown only up to the smallest last coin
+  // among the witnesses that still have more, since past it a witness may hold
+  // coins not read yet. "Load more" reads the next page of those witnesses.
+  //
+  // A coin is spent if any witness lists it in /coins/spent. Each witness
+  // already leaves out of /coins/unspent the coins its own validator has seen
+  // spent; a coin listed as unspent is also looked up in /coins/spent of every
+  // witness that did not list it, and hidden if one of them has it spent.
+
+  const COIN_PAGE = 1000;
+  const COIN_TIMEOUT = 20; // seconds, per page request
+  const LOOKUP_CONCURRENCY = 4;
+  const BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+  // A key or multisig address: 58 bech32m characters, optionally with the
+  // visible "tier1" / "tierm1" prefix. The checksum is verified by the witness.
+  const ADDRESS = new RegExp("^(?:tierm?1)?[" + BECH32 + "]{58}$");
+  const OWNER_KINDS = ["key", "module", "other"];
+
+  function normalizeAddress(s) {
+    const t = String(s || "").trim();
+    if (t !== t.toLowerCase() && t !== t.toUpperCase()) return null; // mixed case (BIP173)
+    const a = t.toLowerCase();
+    return ADDRESS.test(a) ? a : null;
+  }
+
+  function addressHref(address) {
+    return "#/address/" + address;
+  }
+
+  function shortAddress(a) {
+    return a.length > 20 ? a.slice(0, 10) + "\u2026" + a.slice(-6) : a;
+  }
+
+  function groupDigits(s) {
+    return s.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  // The coin id just below `coin`, for an exclusive `after` that starts at
+  // `coin` itself; null for the zero id.
+  function prevCoin(coin) {
+    const n = BigInt("0x" + coin);
+    return n === 0n ? null : (n - 1n).toString(16).padStart(64, "0");
+  }
+
+  async function fetchCoinDoc(w, path, params) {
+    const qs = new URLSearchParams(params).toString();
+    const res = await fetchWithTimeout(w.url + path + (qs ? "?" + qs : ""), COIN_TIMEOUT);
+    let body = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    if (!res.ok) {
+      const detail = body && isString(body.error) ? body.error.slice(0, 200) : "";
+      const err = new Error("HTTP " + res.status + (detail ? ": " + detail : ""));
+      err.status = res.status;
+      err.detail = detail;
+      throw err;
+    }
+    if (!body || body.schema !== 1) throw new Error("unsupported schema");
+    if (body.network !== CFG.network) throw new Error("reports network " + JSON.stringify(body.network));
+    return body;
+  }
+
+  function sanitizeSpent(e) {
+    if (!e || !isString(e.coin) || !HEX64.test(e.coin)) return null;
+    return { coin: e.coin, tx: isString(e.tx) && HEX64.test(e.tx) ? e.tx : null };
+  }
+
+  function sanitizeUnspent(e) {
+    if (!e || !isString(e.coin) || !HEX64.test(e.coin)) return null;
+    // A u64 as a decimal string: parsed as BigInt, never as a Number.
+    if (!isString(e.amount) || !/^\d{1,20}$/.test(e.amount)) return null;
+    if (!Number.isSafeInteger(e.asset) || e.asset < 0) return null;
+    if (!isString(e.owner) || !/^[0-9a-z]{1,64}$/.test(e.owner)) return null;
+    const ownerKind = OWNER_KINDS.includes(e.owner_kind) ? e.owner_kind : "other";
+    return {
+      coin: e.coin,
+      tx: isString(e.tx) && HEX64.test(e.tx) ? e.tx : null,
+      genesis: Number.isSafeInteger(e.genesis) && e.genesis >= 0 ? e.genesis : null,
+      owner: e.owner,
+      ownerKind,
+      // Only key and multisig owners are addresses /coins/unspent can filter by.
+      ownerAddress: ownerKind !== "other" ? normalizeAddress(e.owner) : null,
+      asset: e.asset,
+      amount: BigInt(e.amount),
+      locked: e.state === "locked",
+    };
+  }
+
+  function createCoinList(kind, owner) {
+    return {
+      kind, // "spent" or "unspent"
+      owner, // an address (unspent only) or null
+      sources: state.witnesses.map((w) => ({
+        w,
+        started: false, // answered at least once (or failed)
+        cursor: null, // the last coin read
+        more: true,
+        count: 0,
+        error: null,
+        status: 0,
+      })),
+      byCoin: new Map(), // coin -> {coin, reports: [{w, item}], spentAt: [w], unchecked: [w], checked}
+      spentDown: new Set(), // witnesses whose /coins/spent failed with 404
+      loading: false,
+      loadedAt: 0,
+      version: 0,
+    };
+  }
+
+  // The last coin up to which the merged list is complete, or null when every
+  // witness has been read to its end.
+  function coinBound(list) {
+    let bound = null;
+    for (const s of list.sources) {
+      if (s.error || !s.started || !s.more) continue;
+      if (bound === null || s.cursor < bound) bound = s.cursor;
+    }
+    return bound;
+  }
+
+  function visibleCoins(list) {
+    const bound = coinBound(list);
+    const out = [];
+    for (const e of list.byCoin.values()) if (bound === null || e.coin <= bound) out.push(e);
+    return out.sort((a, b) => (a.coin < b.coin ? -1 : a.coin > b.coin ? 1 : 0));
+  }
+
+  async function readCoinPage(list, s) {
+    const params = { limit: String(COIN_PAGE) };
+    if (s.cursor) params.after = s.cursor;
+    if (list.owner) params.owner = list.owner;
+    try {
+      const doc = await fetchCoinDoc(s.w, "/coins/" + list.kind, params);
+      const raw = Array.isArray(doc[list.kind]) ? doc[list.kind] : [];
+      let last = s.cursor;
+      for (const r of raw) {
+        if (r && isString(r.coin) && HEX64.test(r.coin) && (last === null || r.coin > last)) last = r.coin;
+        const item = list.kind === "spent" ? sanitizeSpent(r) : sanitizeUnspent(r);
+        if (!item) continue;
+        let e = list.byCoin.get(item.coin);
+        if (!e) {
+          e = { coin: item.coin, reports: [], spentAt: [], unchecked: [], checked: false };
+          list.byCoin.set(item.coin, e);
+        }
+        if (!e.reports.some((x) => x.w === s.w)) {
+          e.reports.push({ w: s.w, item });
+          s.count += 1;
+        }
       }
-    } else if (!(state.view && state.view.kind === "list")) {
-      state.view = renderList();
+      // A page that does not move the cursor forward ends the paging, whatever
+      // "more" says.
+      s.more = doc.more === true && last !== null && last !== s.cursor;
+      s.cursor = last;
+      s.error = null;
+    } catch (e) {
+      s.error = errorText(e);
+      s.status = e.status || 0;
+    }
+    s.started = true;
+  }
+
+  // Look up each newly visible unspent coin in /coins/spent of the witnesses
+  // that did not list it: after=<coin - 1>&limit=1 returns the first spend at
+  // or past the coin.
+  async function checkUnspent(list) {
+    const bound = coinBound(list);
+    const queue = [];
+    for (const e of list.byCoin.values()) {
+      if (e.checked || (bound !== null && e.coin > bound)) continue;
+      e.checked = true;
+      for (const s of list.sources) {
+        if (!e.reports.some((r) => r.w === s.w)) queue.push({ e, w: s.w });
+      }
+    }
+    const worker = async () => {
+      while (queue.length > 0) {
+        const { e, w } = queue.shift();
+        if (list.spentDown.has(w)) {
+          e.unchecked.push(w);
+          continue;
+        }
+        const params = { limit: "1" };
+        const after = prevCoin(e.coin);
+        if (after) params.after = after;
+        try {
+          const doc = await fetchCoinDoc(w, "/coins/spent", params);
+          const first = Array.isArray(doc.spent) ? doc.spent[0] : null;
+          if (first && first.coin === e.coin) e.spentAt.push(w);
+        } catch (err) {
+          if (err.status === 404) list.spentDown.add(w);
+          e.unchecked.push(w);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: LOOKUP_CONCURRENCY }, worker));
+  }
+
+  async function loadCoins(list) {
+    if (list.loading) return;
+    list.loading = true;
+    list.version += 1;
+    update();
+    try {
+      const bound = coinBound(list);
+      const todo = list.sources.filter((s) => !s.error && s.more && (!s.started || s.cursor === bound));
+      await Promise.all(todo.map((s) => readCoinPage(list, s)));
+      if (list.kind === "unspent") await checkUnspent(list);
+      list.loadedAt = Date.now();
+    } finally {
+      list.loading = false;
+      list.version += 1;
+    }
+  }
+
+  const COVERAGE_NOTE =
+    "Only coins held by keepers are listed: multisig coins, payments sent with --keep and genesis coins. " +
+    "A payment sent without --keep exists only in its recipient's wallet and is not listed, " +
+    "so this is not a full list of the network's coins or of anyone's balance. Spent coins are all listed.";
+
+  const SPENT_NOTE =
+    "Final spends committed by the witnesses' validators, with the transaction that spent each coin. " +
+    "Amounts and owners are not kept for spent coins, so they are not shown.";
+
+  function answeredSources(list) {
+    return list.sources.filter((s) => s.started && !s.error);
+  }
+
+  function renderCoinSources(list) {
+    const path = "/coins/" + list.kind;
+    return h("ul", { class: "coin-sources" }, list.sources.map((s) => {
+      let text;
+      let cls = "dot-ok";
+      if (s.error) {
+        cls = "dot-bad";
+        text = s.status === 404 ? "does not serve " + path + " (HTTP 404)" : s.error;
+      } else if (!s.started) {
+        cls = "dot-warn";
+        text = "loading...";
+      } else {
+        text = s.count + (s.count === 1 ? " coin" : " coins") + (s.more ? ", more to load" : "");
+      }
+      return h("li", {}, h("span", { class: "dot " + cls }), witnessName(s.w) + ": " + text);
+    }));
+  }
+
+  function seenByCell(list, e) {
+    const answered = answeredSources(list).length;
+    const lines = ["Listed by: " + e.reports.map((r) => witnessName(r.w)).join(", ")];
+    if (e.unchecked.length) lines.push("Not checked against: " + e.unchecked.map(witnessName).join(", "));
+    return h("td", { class: "num", title: lines.join("\n") },
+      e.reports.length + "/" + answered,
+      e.unchecked.length ? h("span", { class: "muted", text: " ?" }) : null);
+  }
+
+  function coinCell(coin) {
+    return h("td", { class: "mono" }, h("span", { title: coin, text: shortId(coin) }), copyButton(coin));
+  }
+
+  function txCell(tx) {
+    return tx ? h("td", { class: "mono", title: tx, text: shortId(tx) }) : h("td", { class: "muted", text: "-" });
+  }
+
+  // One witness's entry for the coin: the first reporter, but a coin any
+  // witness reports locked shows as locked.
+  function unspentItem(e) {
+    const item = e.reports[0].item;
+    return e.reports.some((r) => r.item.locked) ? Object.assign({}, item, { locked: true }) : item;
+  }
+
+  function ownerCell(item) {
+    const label = shortAddress(item.owner);
+    return h("td", { class: "mono" },
+      item.ownerAddress
+        ? h("a", { href: addressHref(item.ownerAddress), title: item.owner, text: label })
+        : h("span", { title: item.owner, text: label }),
+      item.ownerKind === "module" ? h("span", { class: "tag", title: "Multisig (module) address", text: "multisig" }) : null);
+  }
+
+  function unspentRow(list, e, withOwner) {
+    const item = unspentItem(e);
+    return h("tr", {},
+      coinCell(e.coin),
+      withOwner ? ownerCell(item) : null,
+      h("td", { class: "num", text: String(item.asset) }),
+      h("td", { class: "num mono", text: groupDigits(item.amount.toString()) }),
+      h("td", {}, item.locked
+        ? h("span", { class: "status status-degraded", title: "A vote locked the coin to a spend that is not final yet", text: "locked" })
+        : h("span", { text: "unspent" })),
+      item.tx ? txCell(item.tx) : h("td", { class: "muted", text: item.genesis !== null ? "genesis #" + item.genesis : "-" }),
+      seenByCell(list, e));
+  }
+
+  function spentRow(list, e) {
+    return h("tr", {}, coinCell(e.coin), txCell(e.reports[0].item.tx), seenByCell(list, e));
+  }
+
+  function addressInput(initial) {
+    const msg = h("span", { class: "form-error" });
+    const input = h("input", {
+      type: "search",
+      class: "search",
+      placeholder: "Coins of an address (key or multisig)",
+      "aria-label": "Address",
+      spellcheck: "false",
+      autocomplete: "off",
+      value: initial || "",
+    });
+    const go = () => {
+      const a = normalizeAddress(input.value);
+      if (!a) {
+        msg.textContent = "Not a tier address";
+        return;
+      }
+      msg.textContent = "";
+      location.hash = addressHref(a);
+    };
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") go();
+    });
+    input.addEventListener("input", () => (msg.textContent = ""));
+    return h("div", { class: "address-form" }, input, h("button", { type: "button", class: "btn", text: "Show", onclick: go }), msg);
+  }
+
+  // The coin pages: kind "unspent" or "spent" for the network, or "unspent"
+  // with an owner address.
+  function renderCoins(kind, owner) {
+    const app = document.getElementById("app");
+    let list = createCoinList(kind, owner);
+    let rendered = -1;
+    const sources = h("div");
+    const totals = h("div");
+    const table = h("div");
+    const footer = h("div", { class: "coin-more" });
+
+    const load = (l) => loadCoins(l).then(() => l === list && update());
+    const refresh = h("button", {
+      type: "button",
+      class: "btn",
+      text: "Refresh",
+      onclick: () => {
+        list = createCoinList(kind, owner);
+        load(list);
+      },
+    });
+
+    let head;
+    if (owner) {
+      head = [
+        h("p", {}, h("a", { href: "#/coins", text: "\u2190 All coins" })),
+        h("h1", { class: "mono id-full" }, owner, copyButton(owner)),
+        addressInput(""),
+      ];
+    } else {
+      const tab = (k, label) => h("a", { href: k === "spent" ? "#/coins/spent" : "#/coins",
+        class: "tab" + (k === kind ? " tab-active" : ""), text: label });
+      head = [
+        h("h1", { text: "Coins" }),
+        addressInput(""),
+        h("nav", { class: "tabs" }, tab("unspent", "Unspent"), tab("spent", "Spent")),
+      ];
+    }
+    app.replaceChildren(...head,
+      h("p", { class: "note", text: kind === "unspent" ? COVERAGE_NOTE : SPENT_NOTE }),
+      h("div", { class: "coin-toolbar" }, refresh, sources),
+      totals, table, footer);
+
+    const draw = () => {
+      if (rendered === list.version) return;
+      rendered = list.version;
+      refresh.disabled = list.loading;
+      sources.replaceChildren(renderCoinSources(list));
+
+      const all = visibleCoins(list);
+      const rows = kind === "unspent" ? all.filter((e) => e.spentAt.length === 0) : all;
+      const hidden = all.length - rows.length;
+
+      // A bad address: no witness answered, and one of them says 400.
+      const badQuery = answeredSources(list).length === 0 ? list.sources.find((s) => s.status === 400) : null;
+      if (badQuery) {
+        totals.replaceChildren();
+        table.replaceChildren(h("p", { class: "form-error", text: badQuery.error }));
+        footer.replaceChildren();
+        return;
+      }
+
+      if (owner) {
+        const byAsset = new Map();
+        for (const e of rows) {
+          const it = unspentItem(e);
+          const t = byAsset.get(it.asset) || { sum: 0n, locked: 0n, n: 0 };
+          t.sum += it.amount;
+          if (it.locked) t.locked += it.amount;
+          t.n += 1;
+          byAsset.set(it.asset, t);
+        }
+        const partial = coinBound(list) !== null;
+        totals.replaceChildren(byAsset.size === 0 ? "" : h("div", { class: "cards coin-totals" },
+          [...byAsset.entries()].sort((a, b) => a[0] - b[0]).map(([asset, t]) =>
+            h("div", { class: "card", title: partial ? "Coins loaded so far" : "All unspent coins the keepers list for this address" },
+              h("div", { class: "card-value mono", text: groupDigits(t.sum.toString()) }),
+              h("div", { class: "card-label", text: "asset " + asset + ", " + t.n + (t.n === 1 ? " coin" : " coins") +
+                (t.locked ? ", " + groupDigits(t.locked.toString()) + " locked" : "") + (partial ? ", loaded so far" : "") })))));
+      }
+
+      const columns = kind === "unspent"
+        ? ["Coin", owner ? null : "Owner", "Asset", "Amount", "State", "Created by", "Seen by"].filter(Boolean)
+        : ["Coin", "Spent by tx", "Seen by"];
+      const numeric = new Set(["Asset", "Amount", "Seen by"]);
+      let emptyText = null;
+      if (rows.length === 0) {
+        if (list.loading) emptyText = "Loading...";
+        else if (answeredSources(list).length === 0) emptyText = "No witness answered.";
+        else emptyText = owner ? "No unspent coin of this address is held by the keepers." : "No coins.";
+      }
+      table.replaceChildren(h("div", { class: "table-wrap" }, h("table", { class: "coins" },
+        h("thead", {}, h("tr", {}, columns.map((c) => h("th", {
+          class: numeric.has(c) ? "num" : null,
+          title: c === "Seen by" ? "Witnesses that list the coin, of those that answered" : null,
+          text: c,
+        })))),
+        h("tbody", {}, emptyText
+          ? h("tr", {}, h("td", { colspan: columns.length, class: "muted", text: emptyText }))
+          : rows.map((e) => (kind === "unspent" ? unspentRow(list, e, !owner) : spentRow(list, e)))))));
+
+      const parts = [];
+      if (rows.length) parts.push(rows.length + (rows.length === 1 ? " coin" : " coins"));
+      if (hidden) parts.push(hidden + " hidden: listed as unspent by a witness, but another one has it spent");
+      if (list.loadedAt) parts.push("loaded " + dateTime(Math.floor(list.loadedAt / 1000)));
+      const canMore = coinBound(list) !== null;
+      footer.replaceChildren(
+        parts.length ? h("p", { class: "muted", text: parts.join("; ") }) : "",
+        canMore ? h("button", { type: "button", class: "btn", disabled: list.loading,
+          text: list.loading ? "Loading..." : "Load more", onclick: () => load(list) }) : "");
+    };
+
+    load(list);
+    return { kind: "coins", key: kind + ":" + (owner || ""), update: draw };
+  }
+
+  function renderBadAddress(text) {
+    const app = document.getElementById("app");
+    app.replaceChildren(
+      h("p", {}, h("a", { href: "#/coins", text: "\u2190 All coins" })),
+      h("h1", { class: "mono id-full", text }),
+      h("p", { class: "form-error", text: "Not a tier address." }),
+      addressInput(""));
+    return { kind: "bad-address", key: text, update: () => {} };
+  }
+
+  function route() {
+    const hash = location.hash;
+    let want;
+    let m;
+    if ((m = /^#\/node\/([0-9a-f]{64})$/.exec(hash))) {
+      want = { kind: "node", key: m[1], make: () => renderNode(m[1]) };
+    } else if (hash === "#/coins" || hash === "#/coins/spent") {
+      const kind = hash === "#/coins" ? "unspent" : "spent";
+      want = { kind: "coins", key: kind + ":", make: () => renderCoins(kind, null) };
+    } else if ((m = /^#\/address\/(.*)$/.exec(hash))) {
+      let raw = m[1];
+      try {
+        raw = decodeURIComponent(raw);
+      } catch {
+        // keep it as it is
+      }
+      const a = normalizeAddress(raw);
+      want = a
+        ? { kind: "coins", key: "unspent:" + a, make: () => renderCoins("unspent", a) }
+        : { kind: "bad-address", key: raw.slice(0, 100), make: () => renderBadAddress(raw.slice(0, 100)) };
+    } else {
+      want = { kind: "list", key: "", make: renderList };
+    }
+    const v = state.view;
+    if (!(v && v.kind === want.kind && (v.key || v.id || "") === want.key)) {
+      state.view = want.make();
+      window.scrollTo(0, 0);
     }
     update();
   }

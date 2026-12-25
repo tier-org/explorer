@@ -1,8 +1,8 @@
 # Tier explorer
 
 A public page with the live state of the Tier network: the backbone nodes, the
-validator registry, and how reachable each node is from the network's witness
-nodes. It is a static site with no build step and no dependencies, meant to be
+validator registry, how reachable each node is from the network's witness
+nodes, and the coins the witnesses list as spent and unspent. It is a static site with no build step and no dependencies, meant to be
 served from IPFS.
 
 ## How it works
@@ -30,6 +30,21 @@ The page runs entirely in the browser:
 
   A witness does not probe itself; the other witnesses do. A witness whose last
   good answer is older than three poll rounds is left out.
+- **Coins.** The coin pages read `GET <witness>/coins/unspent` and
+  `/coins/spent` from every witness when they are opened (and on Refresh), not
+  on the poll timer. Each witness answers from its own stores, a page of up to
+  1000 coins at a time in coin id order (`after=<last coin>` while `more`).
+  The pages are merged by coin, and the merged list is shown only up to the
+  smallest last coin among the witnesses that still have more; "Load more"
+  reads the next page of those witnesses. A coin is spent if any witness lists
+  it in `/coins/spent`: an unspent coin that some witness did not list is
+  looked up there (`after=<coin - 1>&limit=1`) and hidden if that witness has
+  it spent. Amounts are u64 decimal strings, parsed with `BigInt`.
+
+  Only coins held by keepers are listed as unspent: multisig coins, payments
+  sent with `--keep` and genesis coins. A payment without `--keep` exists only
+  in its recipient's wallet, so the unspent list is not a full list of balances;
+  the page says so. Spent coins are all listed.
 - **Uptime** is the share of successful probe rounds since each witness last
   started (the counters live in the witness's memory), averaged over the
   witnesses.
@@ -48,6 +63,11 @@ origins only.
   address; click a column to sort).
 - `#/node/<node_id>`: one node, with its reachability per address and witness.
   Validator operators can bookmark this link for their node.
+- `#/coins`, `#/coins/spent`: the unspent and spent coins the witnesses list.
+- `#/address/<address>`: the unspent coins of one key or multisig address
+  (`owner=` of `/coins/unspent`), with totals per asset. Either address form
+  works (with or without the `tier1` / `tierm1` prefix); the witness checks the
+  checksum.
 
 ## Configuration
 

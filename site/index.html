@@ -37,6 +37,10 @@
     <header class="site-header">
       <a class="brand" href="#/"><img src="assets/tier-logo.png" alt="" width="22" height="22">Tier explorer</a>
       <span class="network" id="network"></span>
+      <nav class="sections">
+        <a href="#/">Nodes</a>
+        <a href="#/coins">Coins</a>
+      </nav>
       <nav class="links">
         <a id="guide-link" href="#">Run a validator</a>
         <a id="source-link" href="#">Source</a>
@@ -52,7 +56,9 @@
         backbone node at each of its addresses about once a minute. Uptime counts
         those probe rounds since each witness last started. Registry data comes
         from the public validator registry; registrations are signature-checked
-        when they are added, not in this page.
+        when they are added, not in this page. Coin lists come from the
+        witnesses' own coin stores and show only the unspent coins keepers
+        hold.
       </p>
     </footer>
   </div>
