@@ -63,7 +63,8 @@ origins only.
   address; click a column to sort).
 - `#/node/<node_id>`: one node, with its reachability per address and witness.
   Validator operators can bookmark this link for their node.
-- `#/coins`, `#/coins/spent`: the unspent and spent coins the witnesses list.
+- `#/utxo`, `#/utxo/spent`: the unspent and spent coins the witnesses list
+  (`#/coins`, `#/coins/spent` redirect here).
 - `#/address/<address>`: the unspent coins of one key or multisig address
   (`owner=` of `/coins/unspent`), with totals per asset. Either address form
   works (with or without the `tier1` / `tierm1` prefix); the witness checks the

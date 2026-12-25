@@ -1078,12 +1078,12 @@
     let head;
     if (owner) {
       head = [
-        h("p", {}, h("a", { href: "#/coins", text: "\u2190 All UTXO" })),
+        h("p", {}, h("a", { href: "#/utxo", text: "\u2190 All UTXO" })),
         h("h1", { class: "mono id-full" }, owner, copyButton(owner)),
         addressInput(""),
       ];
     } else {
-      const tab = (k, label) => h("a", { href: k === "spent" ? "#/coins/spent" : "#/coins",
+      const tab = (k, label) => h("a", { href: k === "spent" ? "#/utxo/spent" : "#/utxo",
         class: "tab" + (k === kind ? " tab-active" : ""), text: label });
       head = [
         h("h1", { text: "UTXO" }),
@@ -1172,7 +1172,7 @@
   function renderBadAddress(text) {
     const app = document.getElementById("app");
     app.replaceChildren(
-      h("p", {}, h("a", { href: "#/coins", text: "\u2190 All UTXO" })),
+      h("p", {}, h("a", { href: "#/utxo", text: "\u2190 All UTXO" })),
       h("h1", { class: "mono id-full", text }),
       h("p", { class: "form-error", text: "Not a tier address." }),
       addressInput(""));
@@ -1186,7 +1186,11 @@
     if ((m = /^#\/node\/([0-9a-f]{64})$/.exec(hash))) {
       want = { kind: "node", key: m[1], make: () => renderNode(m[1]) };
     } else if (hash === "#/coins" || hash === "#/coins/spent") {
-      const kind = hash === "#/coins" ? "unspent" : "spent";
+      // The old paths of the UTXO pages.
+      location.replace(hash.replace("#/coins", "#/utxo"));
+      return;
+    } else if (hash === "#/utxo" || hash === "#/utxo/spent") {
+      const kind = hash === "#/utxo" ? "unspent" : "spent";
       want = { kind: "coins", key: kind + ":", make: () => renderCoins(kind, null) };
     } else if ((m = /^#\/address\/(.*)$/.exec(hash))) {
       let raw = m[1];
@@ -1207,7 +1211,7 @@
       state.view = want.make();
       window.scrollTo(0, 0);
     }
-    markSection(want.kind === "list" || want.kind === "node" ? "nodes" : "coins");
+    markSection(want.kind === "list" || want.kind === "node" ? "nodes" : "utxo");
     update();
   }
 
