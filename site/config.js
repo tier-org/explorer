@@ -1,5 +1,5 @@
 // Explorer configuration. When you change the witness list, also update
-// connect-src in the Content-Security-Policy of index.html: the browser
+// connect-src in the Content-Security-Policy of site/page.html: the browser
 // refuses requests to origins that are not listed there.
 window.EXPLORER_CONFIG = Object.freeze({
   // The network whose witnesses are listed below. A witness that reports a

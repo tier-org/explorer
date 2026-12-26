@@ -1,45 +1,43 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-root="{{root}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://witness-01.tier.org https://witness-02.tier.org https://witness-03.tier.org https://api.github.com https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Live state of the Tier network: validators and their reachability, as seen by the network's witnesses.">
+  <meta name="description" content="{{description}}">
   <meta name="theme-color" content="#ffffff">
-  <title>Tier network explorer</title>
-  <link rel="canonical" href="https://explorer.tier.org/">
-  <!-- Link previews. Crawlers need absolute URLs and do not run scripts. -->
+  <title>{{title}}</title>
+{{canonical}}  <!-- Link previews. Crawlers need absolute URLs and do not run scripts. -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Tier">
-  <meta property="og:title" content="Tier network explorer">
-  <meta property="og:description" content="Live state of the Tier network: validators and their reachability, as seen by the network's witnesses.">
-  <meta property="og:url" content="https://explorer.tier.org/">
-  <meta property="og:locale" content="en_US">
-  <meta property="og:image" content="https://explorer.tier.org/assets/og-image.png">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+{{og_url}}  <meta property="og:locale" content="en_US">
+  <meta property="og:image" content="{{site}}assets/og-image.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Tier explorer: live state of the Tier network">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Tier network explorer">
-  <meta name="twitter:description" content="Live state of the Tier network: validators and their reachability, as seen by the network's witnesses.">
-  <meta name="twitter:image" content="https://explorer.tier.org/assets/og-image.png">
+  <meta name="twitter:title" content="{{title}}">
+  <meta name="twitter:description" content="{{description}}">
+  <meta name="twitter:image" content="{{site}}assets/og-image.png">
   <meta name="twitter:image:alt" content="Tier explorer: live state of the Tier network">
-  <link rel="icon" href="assets/tier-logo.png">
-  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css">
-  <script src="config.js" defer></script>
-  <script src="app.js" defer></script>
+  <link rel="icon" href="{{root}}assets/tier-logo.png">
+  <link rel="apple-touch-icon" href="{{root}}assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="{{root}}styles.css">
+  <script src="{{root}}config.js" defer></script>
+  <script src="{{root}}app.js" defer></script>
 </head>
 <body>
   <div class="page">
     <header class="site-header">
-      <a class="brand" href="#/"><img src="assets/tier-logo.png" alt="" width="22" height="22">Tier explorer</a>
+      <a class="brand" href="{{root}}"><img src="{{root}}assets/tier-logo.png" alt="" width="22" height="22">Tier explorer</a>
       <span class="network" id="network"></span>
       <nav class="sections">
-        <a href="#/" data-section="nodes">Nodes</a>
-        <a href="#/utxo" data-section="utxo">UTXO</a>
+        <a href="{{root}}" data-section="nodes">Nodes</a>
+        <a href="{{root}}utxo/" data-section="utxo">UTXO</a>
       </nav>
       <nav class="links">
         <a id="guide-link" href="#">Run a validator</a>

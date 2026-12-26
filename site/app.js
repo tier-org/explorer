@@ -84,8 +84,47 @@
     return id.slice(0, 8) + "\u2026" + id.slice(-4);
   }
 
+  // ----------------------------------------------------------------- routing
+  //
+  // Every page has a URL path of its own (/node/<id>, /utxo/, ...), served by
+  // an HTML page of its own (see build.py); the pages of one site share this
+  // script and switch between each other with the History API. <html
+  // data-root> holds the site's root relative to the page. Where the site is
+  // not the root of its origin (an IPFS gateway path, /ipfs/<cid>/), the
+  // gateway cannot serve the dynamic paths, so links there point to the root
+  // page with "#/<path>". Old "#/<path>" links work everywhere.
+
+  const ROOT = new URL(document.documentElement.dataset.root || "./", location.href).pathname;
+  const HASH_MODE = ROOT !== "/";
+
+  // The URL of a page, from its path relative to the root ("", "utxo/",
+  // "node/<id>", ...).
+  function href(path) {
+    return HASH_MODE ? ROOT + "#/" + path : ROOT + path;
+  }
+
+  // The current page's path relative to the root.
+  function currentPath() {
+    if (location.hash.startsWith("#/")) return location.hash.slice(2);
+    const p = location.pathname;
+    return p.startsWith(ROOT) ? p.slice(ROOT.length) : p.replace(/^\/+/, "");
+  }
+
+  function navigate(path, replace) {
+    if (HASH_MODE) {
+      // A new hash on the root page fires hashchange; on another page it loads
+      // the root page.
+      if (replace) location.replace(href(path));
+      else location.assign(href(path));
+      return;
+    }
+    if (replace) history.replaceState(null, "", href(path));
+    else history.pushState(null, "", href(path));
+    route();
+  }
+
   function nodeHref(id) {
-    return "#/node/" + id;
+    return href("node/" + id);
   }
 
   function percent(ratio) {
@@ -555,7 +594,7 @@
     }));
 
     const rows = model.nodes.filter(matchesFilter).sort(compareNodes).map((n) =>
-      h("tr", { class: "row", onclick: () => (location.hash = nodeHref(n.id)) },
+      h("tr", { class: "row", onclick: (ev) => ev.defaultPrevented || navigate("node/" + n.id) },
         h("td", { class: "mono" },
           h("a", { href: nodeHref(n.id), title: n.id, text: shortId(n.id) }),
           n.isWitness ? h("span", { class: "tag", title: "Witness node", text: "witness" }) : null),
@@ -647,7 +686,7 @@
   function renderNode(id) {
     const app = document.getElementById("app");
     const content = h("div");
-    app.replaceChildren(h("p", {}, h("a", { href: "#/", text: "\u2190 All nodes" })), content);
+    app.replaceChildren(h("p", {}, h("a", { href: href(""), text: "\u2190 All nodes" })), content);
     return {
       kind: "node",
       id,
@@ -753,7 +792,7 @@
   }
 
   function addressHref(address) {
-    return "#/address/" + address;
+    return href("address/" + address);
   }
 
   function shortAddress(a) {
@@ -1044,7 +1083,7 @@
         return;
       }
       msg.textContent = "";
-      location.hash = addressHref(a);
+      navigate("address/" + a);
     };
     input.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") go();
@@ -1078,12 +1117,12 @@
     let head;
     if (owner) {
       head = [
-        h("p", {}, h("a", { href: "#/utxo", text: "\u2190 All UTXO" })),
+        h("p", {}, h("a", { href: href("utxo/"), text: "\u2190 All UTXO" })),
         h("h1", { class: "mono id-full" }, owner, copyButton(owner)),
         addressInput(""),
       ];
     } else {
-      const tab = (k, label) => h("a", { href: k === "spent" ? "#/utxo/spent" : "#/utxo",
+      const tab = (k, label) => h("a", { href: href(k === "spent" ? "utxo/spent/" : "utxo/"),
         class: "tab" + (k === kind ? " tab-active" : ""), text: label });
       head = [
         h("h1", { text: "UTXO" }),
@@ -1172,27 +1211,41 @@
   function renderBadAddress(text) {
     const app = document.getElementById("app");
     app.replaceChildren(
-      h("p", {}, h("a", { href: "#/utxo", text: "\u2190 All UTXO" })),
+      h("p", {}, h("a", { href: href("utxo/"), text: "\u2190 All UTXO" })),
       h("h1", { class: "mono id-full", text }),
       h("p", { class: "form-error", text: "Not a tier address." }),
       addressInput(""));
     return { kind: "bad-address", key: text, update: () => {} };
   }
 
-  function route() {
-    const hash = location.hash;
-    let want;
+  function renderNotFound(path) {
+    const app = document.getElementById("app");
+    app.replaceChildren(
+      h("h1", { text: "Not found" }),
+      h("p", {}, "There is no page at ", h("span", { class: "mono", text: "/" + path.slice(0, 200) }), "."),
+      h("p", {}, h("a", { href: href(""), text: "\u2190 All nodes" })));
+    return { kind: "not-found", key: path, update: () => {} };
+  }
+
+  // The view for a path, with its canonical path (where the URL is replaced
+  // when it differs) and the page title.
+  function resolve(path) {
     let m;
-    if ((m = /^#\/node\/([0-9a-f]{64})$/.exec(hash))) {
-      want = { kind: "node", key: m[1], make: () => renderNode(m[1]) };
-    } else if (hash === "#/coins" || hash === "#/coins/spent") {
-      // The old paths of the UTXO pages.
-      location.replace(hash.replace("#/coins", "#/utxo"));
-      return;
-    } else if (hash === "#/utxo" || hash === "#/utxo/spent") {
-      const kind = hash === "#/utxo" ? "unspent" : "spent";
-      want = { kind: "coins", key: kind + ":", make: () => renderCoins(kind, null) };
-    } else if ((m = /^#\/address\/(.*)$/.exec(hash))) {
+    if (path === "") {
+      return { kind: "list", key: "", canonical: "", title: "Tier network explorer", make: renderList };
+    }
+    if ((m = /^node\/([0-9a-f]{64})\/?$/.exec(path))) {
+      const id = m[1];
+      return { kind: "node", key: id, canonical: "node/" + id, title: "Node " + shortId(id),
+        make: () => renderNode(id) };
+    }
+    // "coins" is the old name of the UTXO pages.
+    if ((m = /^(?:utxo|coins)\/?(spent\/?)?$/.exec(path))) {
+      const kind = m[1] ? "spent" : "unspent";
+      return { kind: "coins", key: kind + ":", canonical: kind === "spent" ? "utxo/spent/" : "utxo/",
+        title: kind === "spent" ? "Spent coins" : "Unspent coins", make: () => renderCoins(kind, null) };
+    }
+    if ((m = /^address\/([^/]*)\/?$/.exec(path))) {
       let raw = m[1];
       try {
         raw = decodeURIComponent(raw);
@@ -1200,18 +1253,35 @@
         // keep it as it is
       }
       const a = normalizeAddress(raw);
-      want = a
-        ? { kind: "coins", key: "unspent:" + a, make: () => renderCoins("unspent", a) }
-        : { kind: "bad-address", key: raw.slice(0, 100), make: () => renderBadAddress(raw.slice(0, 100)) };
-    } else {
-      want = { kind: "list", key: "", make: renderList };
+      if (a) {
+        return { kind: "coins", key: "unspent:" + a, canonical: "address/" + a,
+          title: "Address " + shortAddress(a), make: () => renderCoins("unspent", a) };
+      }
+      const text = raw.slice(0, 100);
+      return { kind: "bad-address", key: text, canonical: null, title: "Address", make: () => renderBadAddress(text) };
+    }
+    return { kind: "not-found", key: path, canonical: null, title: "Not found", make: () => renderNotFound(path) };
+  }
+
+  function route() {
+    const path = currentPath();
+    const want = resolve(path);
+    // Old "#/..." links and non-canonical spellings become the canonical URL.
+    if (want.canonical !== null && (want.canonical !== path || (!HASH_MODE && location.hash))) {
+      if (HASH_MODE) {
+        location.replace(href(want.canonical)); // hashchange routes again
+        return;
+      }
+      history.replaceState(null, "", href(want.canonical));
     }
     const v = state.view;
     if (!(v && v.kind === want.kind && (v.key || v.id || "") === want.key)) {
       state.view = want.make();
       window.scrollTo(0, 0);
     }
-    markSection(want.kind === "list" || want.kind === "node" ? "nodes" : "utxo");
+    document.title = want.kind === "list" ? want.title : want.title + " - Tier explorer";
+    markSection(want.kind === "list" || want.kind === "node" ? "nodes"
+      : want.kind === "coins" || want.kind === "bad-address" ? "utxo" : null);
     update();
   }
 
@@ -1255,11 +1325,31 @@
     update();
   }
 
+  // Follow a link to another page of the site without loading it again.
+  function onLinkClick(ev) {
+    if (HASH_MODE || ev.defaultPrevented || ev.button !== 0) return;
+    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const a = ev.target instanceof Element ? ev.target.closest("a[href]") : null;
+    if (!a || a.target || a.hasAttribute("download")) return;
+    const url = new URL(a.href, location.href);
+    if (url.origin !== location.origin || url.search || !url.pathname.startsWith(ROOT)) return;
+    if (/\.[a-z0-9]+$/i.test(url.pathname)) return; // a file of the site, not a page
+    ev.preventDefault();
+    if (url.pathname !== location.pathname || location.hash) navigate(url.pathname.slice(ROOT.length));
+  }
+
   function start() {
     document.getElementById("network").textContent = CFG.network;
     document.getElementById("guide-link").href = CFG.guideUrl;
     document.getElementById("source-link").href = CFG.sourceUrl;
+    // The header's links are relative to the page the site was opened at;
+    // make them absolute before the History API changes the URL.
+    for (const a of document.querySelectorAll(".site-header a[href]")) {
+      a.href = new URL(a.getAttribute("href"), location.href).href;
+    }
     window.addEventListener("hashchange", route);
+    window.addEventListener("popstate", route);
+    document.addEventListener("click", onLinkClick);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) pollAll();
     });
